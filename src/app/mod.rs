@@ -387,7 +387,7 @@ impl FerriteApp {
         } else {
             create_lock_file();
         }
-        let needs_recovery_dialog = recovery_result.is_crash_recovery
+        let had_crash_unsaved_changes = recovery_result.is_crash_recovery
             && recovery_result
                 .session
                 .as_ref()
@@ -399,15 +399,20 @@ impl FerriteApp {
         state.set_secondary_instance(is_secondary_instance);
         crate::log_memory("After AppState::new()");
 
-        // If we have a valid session to restore (but no crash with unsaved changes),
-        // restore it silently - but only if restore_session is enabled in settings
-        if !needs_recovery_dialog
-            && recovery_result.session.is_some()
-            && state.settings.restore_session
-        {
+        // Restore the previous session silently, including crash-recovery
+        // snapshots with unsaved content. AppState validates recovery identity
+        // and disk hashes, and exposes any recovered-vs-disk divergence through
+        // the non-modal conflict banner instead of blocking startup.
+        if recovery_result.session.is_some() && state.settings.restore_session {
             crate::diag::trace("restoring session tabs");
-            if state.restore_from_session_result(&recovery_result) {
+            let restored = state.restore_from_session_result(&recovery_result);
+            if restored {
                 info!("Session restored successfully");
+                if had_crash_unsaved_changes {
+                    state.pending_toast = Some(
+                        "Previous session restored after an unexpected shutdown.".to_string(),
+                    );
+                }
             }
             crate::diag::trace("session restore done");
             crate::log_memory("After session restore");
@@ -506,18 +511,12 @@ impl FerriteApp {
 
         // Determine if we need to show recovery dialog
         // Clone the session for CSV delimiter restoration if needed
-        let session_for_csv = if !needs_recovery_dialog {
-            recovery_result.session.clone()
-        } else {
-            None
-        };
+        let session_for_csv = recovery_result.session.clone();
 
-        let (show_recovery_dialog, pending_recovery) = if needs_recovery_dialog {
-            info!("Crash recovery detected with unsaved changes - will prompt user");
-            (true, Some(recovery_result))
-        } else {
-            (false, None)
-        };
+        // Crash recovery is handled during the normal session restore above.
+        // Keep the modal recovery flow disabled; file-level conflicts remain
+        // available through the editor's non-blocking recovery banner.
+        let (show_recovery_dialog, pending_recovery) = (false, None);
 
         // Initialize snippet manager and sync with settings
         let mut snippet_manager = SnippetManager::new();
